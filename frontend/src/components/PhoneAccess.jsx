@@ -38,6 +38,7 @@ export default function PhoneAccess({ showToast }) {
       <p className="text-gray-600 mb-4">
         Scan a QR code with your phone's camera to open the dashboard there, already logged in.
         The phone must be on the same Wi-Fi, and this computer must be on with the app running.
+        Phone access is off by default: turn it on with <code className="text-xs bg-gray-100 px-1 py-0.5 rounded">PHONE_ACCESS=true</code> in <code className="text-xs bg-gray-100 px-1 py-0.5 rounded">backend/.env</code>.
       </p>
 
       {link && (

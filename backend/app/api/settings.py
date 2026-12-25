@@ -1,14 +1,16 @@
 import json
 import logging
+import zlib
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from sqlalchemy.exc import DataError, IntegrityError, StatementError
 from sqlalchemy.orm import Session
 
 from .. import crud, models
-from ..backup import build_backup, isoformat, list_backups, parse_backup
+from ..backup import MAX_BACKUP_SIZE, BackupTooLarge, build_backup, isoformat, list_backups, parse_backup
 from ..config import settings
 from ..db import get_db
 from ..utils.auth import get_current_user
@@ -19,6 +21,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 QUERY_CHUNK_SIZE = 1000
+PRIORITIES = ("must_watch", "good_watch", "normal", "low")
 
 
 @router.get("/stats")
@@ -133,11 +136,13 @@ def restore_backup(
 ):
     """Restore user data from backup JSON file (supports v1.0, v2.0, v3.0 formats)"""
     try:
-        backup_data = parse_backup(file.file.read())
-    except (ValueError, OSError, EOFError):
+        backup_data = parse_backup(file.file.read(MAX_BACKUP_SIZE + 1))
+    except BackupTooLarge:
+        raise HTTPException(status_code=413, detail="The backup file is too large")
+    except (ValueError, OSError, EOFError, RecursionError, zlib.error):
         raise HTTPException(status_code=400, detail="Invalid JSON file")
 
-    if not isinstance(backup_data, dict) or "version" not in backup_data or "user" not in backup_data:
+    if not isinstance(backup_data, dict) or "version" not in backup_data or not isinstance(backup_data.get("user"), dict):
         raise HTTPException(status_code=400, detail="Invalid backup file format")
 
     if backup_data["user"].get("email") != user.email:
@@ -146,10 +151,14 @@ def restore_backup(
     try:
         restored = _restore(db, user.id, backup_data)
         db.commit()
+    except (AttributeError, KeyError, TypeError, ValueError, DataError, IntegrityError, StatementError) as e:
+        db.rollback()
+        logger.warning(f"Restore failed for user {user.id}: {type(e).__name__}", exc_info=True)
+        raise HTTPException(status_code=400, detail="The backup file is damaged. Nothing was restored.")
     except Exception as e:
         db.rollback()
         logger.error(f"Restore failed for user {user.id}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to restore backup: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to restore the backup. Nothing was restored.")
 
     return {"message": "Backup restored successfully", "restored": restored}
 
@@ -165,7 +174,11 @@ def _load_by_key(db: Session, model, key_column, keys: Iterable, *filters) -> Di
 
 
 def _restore(db: Session, user_id: int, backup: dict) -> Dict[str, int]:
-    """Merge backup data into the database. Does not commit."""
+    """Merge backup data into the database. Does not commit.
+
+    Channels and videos are shared by all users, so existing ones are never changed. New ones get
+    their uploads playlist from YouTube in the next sync, not from the file.
+    """
     counts = {"channels": 0, "subscriptions": 0, "videos": 0, "watch_list_items": 0, "tags": 0, "updated": 0}
 
     # --- Tags ---
@@ -185,17 +198,15 @@ def _restore(db: Session, user_id: int, backup: dict) -> Dict[str, int]:
     )
     for data in channels_data:
         channel = channels.get(data["yt_channel_id"])
-        if channel:
-            counts["updated"] += 1
-        else:
-            channel = channels[data["yt_channel_id"]] = models.Channel(yt_channel_id=data["yt_channel_id"])
+        if not channel:
+            channel = channels[data["yt_channel_id"]] = models.Channel(
+                yt_channel_id=data["yt_channel_id"],
+                title=data.get("title"),
+                description=data.get("description"),
+                thumbnail_url=data.get("thumbnail_url")
+            )
             db.add(channel)
             counts["channels"] += 1
-        channel.title = data.get("title")
-        channel.description = data.get("description")
-        channel.thumbnail_url = data.get("thumbnail_url")
-        if data.get("uploads_playlist_id"):
-            channel.uploads_playlist_id = data["uploads_playlist_id"]
     db.flush()
 
     # --- Subscriptions ---
@@ -217,7 +228,7 @@ def _restore(db: Session, user_id: int, backup: dict) -> Dict[str, int]:
             subscription = subscriptions[channel.id] = models.Subscription(user_id=user_id, channel_id=channel.id)
             db.add(subscription)
             counts["subscriptions"] += 1
-        subscription.priority = data.get("priority") or "normal"
+        subscription.priority = _choice(data.get("priority") or "normal", PRIORITIES)
         if "include_keywords" in data:
             subscription.include_keywords = data["include_keywords"]
         if "mute_shorts" in data:
@@ -237,19 +248,16 @@ def _restore(db: Session, user_id: int, backup: dict) -> Dict[str, int]:
     )
     for data in videos_data:
         video = videos.get(data["yt_video_id"])
-        if video:
-            counts["updated"] += 1
-        else:
+        if not video:
             published_at = data.get("published_at")
             video = videos[data["yt_video_id"]] = models.Video(
                 yt_video_id=data["yt_video_id"],
                 channel_id=channels[data["channel_yt_id"]].id,
-                published_at=datetime.fromisoformat(published_at) if published_at else None
+                published_at=datetime.fromisoformat(published_at) if published_at else None,
+                **{field: data.get(field) for field in ("title", "description", "thumbnail_url", "duration", "dimension")}
             )
             db.add(video)
             counts["videos"] += 1
-        for field in ("title", "description", "thumbnail_url", "duration", "dimension"):
-            setattr(video, field, data.get(field))
     db.flush()
 
     # --- Watch list items ---
@@ -268,9 +276,15 @@ def _restore(db: Session, user_id: int, backup: dict) -> Dict[str, int]:
             item = items[video.id] = models.WatchListItem(user_id=user_id, video_id=video.id)
             db.add(item)
             counts["watch_list_items"] += 1
-        item.status = data.get("status", 0)
+        item.status = _choice(data.get("status") or 0, (0, 1, 2))
 
     return counts
+
+
+def _choice(value, allowed: tuple):
+    if value not in allowed:
+        raise ValueError("Unexpected value in the backup")
+    return value
 
 
 def _parse_keywords(keywords_data: list) -> List[models.ChannelKeyword]:
@@ -281,6 +295,6 @@ def _parse_keywords(keywords_data: list) -> List[models.ChannelKeyword]:
             data = {"keyword": data}
         keywords.append(models.ChannelKeyword(
             keyword=data.get("keyword", ""),
-            priority=data.get("priority", "must_watch")
+            priority=_choice(data.get("priority", "must_watch"), PRIORITIES[:2])
         ))
     return keywords

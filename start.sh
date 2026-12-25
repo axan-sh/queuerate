@@ -2,10 +2,15 @@
 
 # Queuerate Startup Script
 # Uses PostgreSQL from Homebrew, or the Docker container if Homebrew has no PostgreSQL.
+#
+# ./start.sh        Runs the app
+# ./start.sh --dev  For working on the code: reloads after every change, and serves /docs
 
 cd "$(dirname "$0")" || exit 1
 
 PG_FORMULA="postgresql@15"
+DEV=false
+[ "$1" = "--dev" ] && DEV=true
 
 fail() {
     echo "❌ $1" >&2
@@ -55,10 +60,17 @@ echo "Checking backend dependencies..."
 backend/venv/bin/python -m pip install -q --disable-pip-version-check -r backend/requirements.txt \
     || fail "Could not install the backend dependencies."
 
-# npm writes this file on every install, so it is older than the lock file after an update
+# This file is older than the lock file after an update
 if [ ! frontend/node_modules/.package-lock.json -nt frontend/package-lock.json ]; then
     echo "Installing frontend dependencies..."
-    npm --prefix frontend install || fail "Could not install the frontend dependencies."
+    # Installs exactly the versions in the lock file
+    npm --prefix frontend ci || fail "Could not install the frontend dependencies."
+    touch frontend/node_modules/.package-lock.json
+fi
+
+if ! $DEV; then
+    echo "Building the pages..."
+    npm --prefix frontend run build -- --logLevel warn || fail "Could not build the pages."
 fi
 
 # Servers
@@ -71,10 +83,17 @@ stop() {
 trap 'stop; exit 0' INT TERM
 trap stop EXIT
 
-(cd backend && exec venv/bin/python -m uvicorn app.main:app --reload --reload-dir app) &
-BACKEND_PID=$!
-(cd frontend && exec node_modules/.bin/vite) &
-FRONTEND_PID=$!
+if $DEV; then
+    (cd backend && ENABLE_DOCS=true exec venv/bin/python -m uvicorn app.main:app --reload --reload-dir app) &
+    BACKEND_PID=$!
+    (cd frontend && exec node_modules/.bin/vite) &
+    FRONTEND_PID=$!
+else
+    (cd backend && exec venv/bin/python -m uvicorn app.main:app) &
+    BACKEND_PID=$!
+    (cd frontend && exec node_modules/.bin/vite preview) &
+    FRONTEND_PID=$!
+fi
 
 wait_for_port 8000 30 || fail "The backend did not start. Check the messages above."
 wait_for_port 5173 30 || fail "The frontend did not start. Check the messages above."
@@ -84,7 +103,7 @@ echo "✅ Queuerate is running!"
 echo ""
 echo "📱 Frontend: http://localhost:5173"
 echo "🔧 Backend: http://localhost:8000"
-echo "📚 API Docs: http://localhost:8000/docs"
+$DEV && echo "📚 API Docs: http://localhost:8000/docs"
 echo ""
 echo "Press Ctrl+C to stop (PostgreSQL keeps running)"
 echo ""

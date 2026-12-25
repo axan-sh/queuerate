@@ -1,6 +1,7 @@
-from datetime import datetime, timedelta
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
-from jose import JWTError, jwt
+import jwt
 from fastapi import HTTPException, Security, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -13,7 +14,7 @@ security = HTTPBearer()
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """Create JWT access token"""
-    to_encode = data.copy()
+    to_encode = {**data, "jti": secrets.token_urlsafe(16)}  # The ID lets a logout end this login
     
     # Convert sub to string if it's an integer (JWT spec requires string)
     if "sub" in to_encode and isinstance(to_encode["sub"], int):
@@ -32,27 +33,31 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
 def decode_access_token(token: str) -> dict:
     """Decode JWT access token"""
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        return payload
-    except JWTError:
+        return jwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "sub", "jti"]}
+        )
+    except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid authentication credentials")
 
 
-def get_current_user_id(
+def get_login(
     credentials: HTTPAuthorizationCredentials = Security(security),
     db: Session = Depends(get_db)
-) -> int:
+) -> dict:
+    """Get the content of a valid JWT token that was not logged out"""
+    payload = decode_access_token(credentials.credentials)
+    if crud.is_login_revoked(db, payload["jti"]):
+        raise HTTPException(status_code=401, detail="You have been logged out")
+    return payload
+
+
+def get_current_user_id(login: dict = Depends(get_login), db: Session = Depends(get_db)) -> int:
     """Get current user ID from JWT token"""
-    token = credentials.credentials
-    payload = decode_access_token(token)
-    
-    user_id_str: str = payload.get("sub")
-    if user_id_str is None:
-        raise HTTPException(status_code=401, detail="Invalid authentication credentials")
     
     # Convert string to int
     try:
-        user_id = int(user_id_str)
+        user_id = int(login["sub"])
     except (ValueError, TypeError):
         raise HTTPException(status_code=401, detail="Invalid user ID in token")
     
@@ -74,3 +79,9 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="User not found")
     return user
 
+
+
+def end_login(db: Session, login: dict) -> None:
+    """Make a token useless, also for anyone who copied it"""
+    expires_at = datetime.fromtimestamp(login["exp"], timezone.utc).replace(tzinfo=None)
+    crud.revoke_login(db, login["jti"], expires_at)

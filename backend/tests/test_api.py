@@ -209,7 +209,7 @@ def test_backup_and_restore(db, user, client):
 
     # Restoring over existing data changes nothing
     assert restore(client, backup).json()["restored"] == {
-        "channels": 0, "subscriptions": 0, "videos": 0, "watch_list_items": 0, "tags": 0, "updated": 4
+        "channels": 0, "subscriptions": 0, "videos": 0, "watch_list_items": 0, "tags": 0, "updated": 2
     }
 
     db.query(models.WatchListItem).delete()

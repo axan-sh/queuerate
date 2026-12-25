@@ -80,7 +80,7 @@ External Services:
 | **ORM** | SQLAlchemy | 2.0+ | Database abstraction |
 | **Database Driver** | psycopg | Latest | PostgreSQL adapter |
 | **Migrations** | Alembic | Latest | Database versioning |
-| **Authentication** | python-jose | Latest | JWT token handling |
+| **Authentication** | PyJWT | Latest | JWT token handling |
 | **OAuth** | google-auth-oauthlib | Latest | Google OAuth2 integration |
 | **YouTube API** | google-api-python-client | Latest | YouTube Data API v3 |
 | **Validation** | Pydantic | Latest | Data validation & serialization |
@@ -489,7 +489,7 @@ The frontend performs additional filtering and sorting after receiving data from
 {
   "sub": "4",                    // User ID (string per JWT spec)
   "exp": 1763616315,            // Expiration timestamp
-  "iat": 1763011515             // Issued at timestamp
+  "jti": "kX3v..."              // ID of this login, stored in revoked_logins on logout
 }
 ```
 
@@ -514,8 +514,8 @@ GOOGLE_SCOPES = [
 ```
 
 #### Token Storage
-- **Access Token**: Stored in `google_tokens` table
-- **Refresh Token**: Stored in `google_tokens` table
+- **Access Token**: Stored encrypted in the `google_tokens` table
+- **Refresh Token**: Stored encrypted in the `google_tokens` table
 - **Token Expiry**: Calculated and stored for automatic refresh
 - **Token Refresh**: Handled automatically by `google-auth` library
 
@@ -633,10 +633,15 @@ filtered = [item for item in items if item.video.published_at >= start_date]
 ### Data Protection
 
 1. **JWT Tokens**: Signed with SECRET_KEY (random, from `openssl rand -hex 32`)
-2. **OAuth Tokens**: Stored unencrypted in the database
+2. **OAuth Tokens**: Encrypted in the database with a key derived from SECRET_KEY
 3. **SQL Injection**: Prevented by SQLAlchemy ORM parameterized queries
 4. **XSS Protection**: React automatically escapes user input
 5. **CORS**: Configured to allow only frontend origin
+6. **Accounts**: Only the first account, or those in `ALLOWED_EMAILS`, can log in
+7. **Login**: Tied to the browser that started it by a cookie; attempts are limited per device
+8. **Network**: Closed unless `PHONE_ACCESS=true`. The page server passes on only listed addresses, never `/auth/callback`
+9. **Headers**: Content Security Policy, no framing, no content type guessing
+10. **Uploads**: Limited in size, also after unpacking
 
 ### Input Validation
 
@@ -648,7 +653,7 @@ filtered = [item for item in items if item.video.published_at >= start_date]
 
 - **Database Level**: All queries filtered by `user_id`
 - **Application Level**: JWT validation ensures user context
-- **No Cross-User Access**: Impossible to access another user's data
+- **Shared Tables**: Channels and videos are shared by all users; a restore only adds missing ones
 
 ---
 

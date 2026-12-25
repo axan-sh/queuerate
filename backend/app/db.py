@@ -46,12 +46,29 @@ def _add_missing_columns():
                     connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
 
 
+def _encrypt_stored_tokens():
+    """Encrypt Google tokens that an older version stored as plain text"""
+    from .utils.crypto import PREFIX, encrypt
+
+    with engine.begin() as connection:
+        for column in ("access_token", "refresh_token"):
+            rows = connection.execute(text(
+                f"SELECT id, {column} FROM google_tokens WHERE {column} NOT LIKE :prefix"
+            ), {"prefix": f"{PREFIX}%"}).all()
+            for row_id, value in rows:
+                connection.execute(
+                    text(f"UPDATE google_tokens SET {column} = :value WHERE id = :id"),
+                    {"value": encrypt(value), "id": row_id}
+                )
+
+
 def init_db():
     """Initialize database tables"""
     from . import models
 
     Base.metadata.create_all(bind=engine)
     _add_missing_columns()
+    _encrypt_stored_tokens()
     # create_all() does not add new indexes to tables that already exist
     for index in models.Video.__table__.indexes:
         index.create(bind=engine, checkfirst=True)

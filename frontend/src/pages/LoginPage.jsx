@@ -11,9 +11,15 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false)
 
   const handleLogin = async () => {
+    // Google returns to localhost, and the login must end on the address where it started
+    if (['127.0.0.1', '[::1]'].includes(window.location.hostname)) {
+      window.location.hostname = 'localhost'
+      return
+    }
     setLoading(true)
     try {
-      const response = await api.get('/auth/login')
+      const response = await api.get('/auth/login', { withCredentials: true })
+      sessionStorage.setItem('loginStarted', 'true')
       // Redirect to Google OAuth
       window.location.href = response.data.authorization_url
     } catch (error) {

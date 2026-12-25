@@ -93,7 +93,7 @@ pip install -r requirements.txt
 
 ```bash
 cd backend
-uvicorn app.main:app --reload
+uvicorn app.main:app
 ```
 
 Backend will be available at `http://localhost:8000`
@@ -102,14 +102,15 @@ Backend will be available at `http://localhost:8000`
 
 ```bash
 cd frontend
-npm install
+npm ci
 ```
 
 ### 8. Start Frontend
 
 ```bash
 cd frontend
-npm run dev
+npm run build
+npm run preview
 ```
 
 Frontend will be available at `http://localhost:5173`
@@ -118,14 +119,18 @@ Frontend will be available at `http://localhost:5173`
 
 Navigate to `http://localhost:5173` and log in with your Google account!
 
+The first account that logs in owns the app, and other accounts are refused. To let more people use it, list all of them, including yourself, in `ALLOWED_EMAILS` in `backend/.env`.
+
 ### 10. Open It on Your Phone (Optional)
 
-In **Settings → Open on Phone**, click **Show QR Code** and scan it with your phone's camera. The code logs the phone in; it works once, within 5 minutes.
+Set `PHONE_ACCESS=true` in `backend/.env` and restart the app. Without it, the app is not reachable from the network.
+
+Then, in **Settings → Open on Phone**, click **Show QR Code** and scan it with your phone's camera. The code logs the phone in; it works once, within 5 minutes.
 
 - The phone must be on the same Wi-Fi, and the computer must be awake with the app running.
 - If macOS asks whether `node` may accept incoming connections, allow it.
-- The phone stays logged in for 7 days. After that, scan a new code.
-- The connection is not encrypted (plain HTTP), so only use the app on a network you trust. Only the web page is reachable from the network; the backend and the database are not.
+- The phone stays logged in for 7 days. After that, scan a new code. Logging out on the phone ends its login right away.
+- The connection is not encrypted (plain HTTP), so only use it on a network you trust. The page and the API it uses are reachable from the network; the database and the login with Google are not.
 
 ## 📊 Database Schema
 
@@ -194,7 +199,9 @@ The tests use a temporary SQLite database and a fake YouTube client, so they nee
 
 - Never commit your `.env` file
 - Keep your Google OAuth credentials secure
-- Google tokens are stored unencrypted in your database and in database dumps, so protect both
+- Google tokens are encrypted in the database with a key made from `SECRET_KEY`. If you change that key, everyone has to log in again
+- PostgreSQL from Homebrew accepts every program on your computer without a password
+- Logging out ends the login on the server, so a copied token stops working
 - The app is made for your own computer and a trusted home network. It is not hardened for the public internet
 - Run a single backend process: logins in progress, sync state and the schedule are kept in memory
 - Rotate credentials if exposed
@@ -212,7 +219,7 @@ Access PgAdmin at `http://localhost:5050`:
 
 ## 📝 API Documentation
 
-Once the backend is running, visit `http://localhost:8000/docs` for interactive API documentation.
+Start the app with `./start.sh --dev`, which also reloads it after every change, and visit `http://localhost:8000/docs` for interactive API documentation. Elsewhere, set `ENABLE_DOCS=true`.
 
 ### Key Endpoints
 

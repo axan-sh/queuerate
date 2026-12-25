@@ -5,6 +5,7 @@ from datetime import datetime
 
 ChannelPriority = Literal["must_watch", "good_watch", "normal", "low"]
 KeywordPriority = Literal["must_watch", "good_watch"]
+NO_NUL = r"^[^\x00]*$"  # PostgreSQL cannot store this character
 
 
 # User Schemas
@@ -33,7 +34,8 @@ class TagBase(BaseModel):
 
 
 class TagCreate(TagBase):
-    pass
+    name: str = Field(min_length=1, max_length=100, pattern=NO_NUL)
+    color: str = Field("gray", max_length=50, pattern=NO_NUL)
 
 
 class TagResponse(TagBase):
@@ -94,7 +96,7 @@ class SubscriptionBulkUpdate(BaseModel):
 
 class KeywordCreate(BaseModel):
     subscription_id: int
-    keyword: str = Field(min_length=1, pattern=r"\S")
+    keyword: str = Field(min_length=1, max_length=200, pattern=r"^[^\x00]*[^\s\x00][^\x00]*$")
     priority: KeywordPriority = "must_watch"
 
 
@@ -203,7 +205,7 @@ class PhoneCodeResponse(BaseModel):
 
 
 class PhoneLoginRequest(BaseModel):
-    code: str
+    code: str = Field(max_length=200)
 
 
 class PhoneLoginResponse(BaseModel):

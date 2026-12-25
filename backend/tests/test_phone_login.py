@@ -15,7 +15,7 @@ def network(monkeypatch):
 
 @pytest.fixture
 def phone(db):
-    return TestClient(app)
+    return TestClient(app, base_url="http://localhost")
 
 
 def log_in(phone, code):
@@ -58,3 +58,11 @@ def test_offline_computer_gives_a_clear_error(client, monkeypatch):
     response = client.post("/auth/phone-code")
     assert response.status_code == 503
     assert "not connected" in response.json()["detail"]
+
+
+def test_phone_access_is_off_unless_switched_on(client, monkeypatch):
+    monkeypatch.setattr(auth.settings, "PHONE_ACCESS", False)
+    response = client.post("/auth/phone-code")
+    assert response.status_code == 403
+    assert "PHONE_ACCESS=true" in response.json()["detail"]
+    assert not auth._phone_codes

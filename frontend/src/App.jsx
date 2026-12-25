@@ -33,7 +33,12 @@ function App() {
     setLoading(false)
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await api.post('/auth/logout') // Makes the token useless, also for anyone who copied it
+    } catch (error) {
+      console.error('The server could not end the login:', error)
+    }
     localStorage.removeItem('token')
     setUser(null)
   }

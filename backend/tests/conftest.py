@@ -14,6 +14,8 @@ os.environ.update(
     BACKUP_DIR=f"{_tmp_dir.name}/backups",
     BACKUPS_TO_KEEP="3",
     SECRET_KEY="only-for-tests-" + "0" * 32,
+    PHONE_ACCESS="true",
+    ALLOWED_EMAILS="",
     GOOGLE_CLIENT_ID="test-client",
     GOOGLE_CLIENT_SECRET="test-client-secret",
 )
@@ -32,7 +34,7 @@ def _bigint_as_integer(*args, **kwargs):
 from app import crud, models, schemas
 from app.db import Base, SessionLocal, engine, init_db
 from app.main import app
-from app.utils import sync_state
+from app.utils import rate_limit, sync_state
 from app.utils.auth import create_access_token
 
 
@@ -47,6 +49,7 @@ def db():
     Base.metadata.drop_all(engine)
     init_db()
     sync_state._states.clear()
+    rate_limit._attempts.clear()
     session = SessionLocal()
     yield session
     session.close()
@@ -60,7 +63,7 @@ def make_user(db, name="ann"):
 
 
 def make_client(user):
-    return TestClient(app, headers={"Authorization": f"Bearer {create_access_token({'sub': user.id})}"})
+    return TestClient(app, base_url="http://localhost", headers={"Authorization": f"Bearer {create_access_token({'sub': user.id})}"})
 
 
 @pytest.fixture

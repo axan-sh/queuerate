@@ -1,5 +1,6 @@
 """Creates backups of a user's data, for download and as daily files."""
 import gzip
+import io
 import json
 import os
 from datetime import datetime
@@ -10,6 +11,13 @@ from sqlalchemy.orm import Session
 
 from . import crud, models
 from .config import settings
+
+
+MAX_BACKUP_SIZE = 100_000_000  # Uncompressed. Thousands of videos take about 15 MB.
+
+
+class BackupTooLarge(Exception):
+    pass
 
 
 def isoformat(value: Optional[datetime]) -> Optional[str]:
@@ -78,9 +86,16 @@ def build_backup(db: Session, user: models.User) -> dict:
 
 
 def parse_backup(content: bytes) -> dict:
-    """Read a backup file, compressed or not. Raises ValueError, OSError or EOFError if it is invalid."""
+    """Read a backup file, compressed or not.
+
+    Raises BackupTooLarge, or ValueError, OSError, EOFError or RecursionError if it is invalid.
+    """
     if content.startswith(b"\x1f\x8b"):
-        content = gzip.decompress(content)
+        # A tiny file can expand to gigabytes, so never unpack more than the limit
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as file:
+            content = file.read(MAX_BACKUP_SIZE + 1)
+    if len(content) > MAX_BACKUP_SIZE:
+        raise BackupTooLarge()
     return json.loads(content.decode("utf-8"))
 
 

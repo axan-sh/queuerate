@@ -7,7 +7,8 @@ export default function AuthCallback({ setUser }) {
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.hash.slice(1)).get('token')
-    if (!token) {
+    // Without a login started in this tab, the link came from someone else, for their account
+    if (!token || !sessionStorage.getItem('loginStarted')) {
       navigate('/login', { replace: true })
       return
     }
@@ -15,6 +16,7 @@ export default function AuthCallback({ setUser }) {
     localStorage.setItem('token', token)
     api.get('/auth/me')
       .then(response => {
+        sessionStorage.removeItem('loginStarted')
         setUser(response.data)
         navigate('/', { replace: true })
       })

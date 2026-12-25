@@ -5,6 +5,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .db import Base
+from .utils.crypto import EncryptedText
 
 
 class User(Base):
@@ -27,14 +28,22 @@ class GoogleToken(Base):
     
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     user_id = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
-    access_token = Column(Text, nullable=False)
-    refresh_token = Column(Text)
+    access_token = Column(EncryptedText, nullable=False)
+    refresh_token = Column(EncryptedText)
     token_expiry = Column(TIMESTAMP)
     scopes = Column(Text)
     updated_at = Column(TIMESTAMP, server_default=func.now(), onupdate=func.now())
     
     # Relationships
     user = relationship("User", back_populates="google_token")
+
+
+class RevokedLogin(Base):
+    """Logins that were ended before they expired"""
+    __tablename__ = "revoked_logins"
+    
+    token_id = Column(String(64), primary_key=True)
+    expires_at = Column(TIMESTAMP, nullable=False)
 
 
 class Channel(Base):

@@ -5,6 +5,7 @@ from itertools import islice
 from typing import Dict, Iterator, List, Optional, Set
 from datetime import datetime, timedelta
 from . import models, schemas
+from .config import settings
 from .utils.scoring import get_effective_priority, get_keywords, is_youtube_short, parse_duration_seconds
 
 
@@ -31,6 +32,27 @@ def create_user(db: Session, user: schemas.UserCreate) -> models.User:
     db.commit()
     db.refresh(db_user)
     return db_user
+
+
+def is_login_allowed(db: Session, email: str, google_id: str) -> bool:
+    """Whether a Google account may use this app.
+
+    Without a list in the settings, the first account owns the app and new ones are refused.
+    """
+    if settings.allowed_emails:
+        return email.lower() in settings.allowed_emails
+    return get_user_by_google_id(db, google_id) is not None or db.query(models.User.id).first() is None
+
+
+def is_login_revoked(db: Session, token_id: str) -> bool:
+    return db.get(models.RevokedLogin, token_id) is not None
+
+
+def revoke_login(db: Session, token_id: str, expires_at: datetime) -> None:
+    """Remember a logged out token until it expires, and forget the expired ones"""
+    db.query(models.RevokedLogin).filter(models.RevokedLogin.expires_at < datetime.utcnow()).delete()
+    db.merge(models.RevokedLogin(token_id=token_id, expires_at=expires_at))
+    db.commit()
 
 
 # Google Token CRUD

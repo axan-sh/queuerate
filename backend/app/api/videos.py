@@ -37,10 +37,13 @@ def _get_date_range(date: str, timezone_offset: int) -> Tuple[datetime, datetime
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
 
-    return (
-        (datetime.combine(first, time.min) - offset).replace(tzinfo=timezone.utc),
-        (datetime.combine(last, time.max) - offset).replace(tzinfo=timezone.utc),
-    )
+    try:
+        return (
+            (datetime.combine(first, time.min) - offset).replace(tzinfo=timezone.utc),
+            (datetime.combine(last, time.max) - offset).replace(tzinfo=timezone.utc),
+        )
+    except OverflowError:
+        raise HTTPException(status_code=400, detail="The date is out of range")
 
 
 @router.get("", response_model=List[schemas.WatchListItemResponse])
@@ -52,7 +55,7 @@ def get_videos(
     tags: Optional[str] = Query(None, description="Tags filter (comma-separated tag IDs)"),
     limit: int = Query(100, ge=1, le=10000, description="Maximum number of videos to return (after filtering)"),
     shorts_only: bool = Query(False, description="Return YouTube Shorts instead of regular videos"),
-    search: Optional[str] = Query(None, max_length=200, description="Words to find in the title or channel name"),
+    search: Optional[str] = Query(None, max_length=200, pattern=schemas.NO_NUL, description="Words to find in the title or channel name"),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
@@ -71,7 +74,7 @@ def get_videos(
         priorities.append("low")
 
     subscriptions = {sub.channel_id: sub for sub in crud.get_user_subscriptions(db, user_id)}
-    tag_ids = {int(tag) for tag in _split(tags) if tag.isdigit()}
+    tag_ids = {int(tag) for tag in _split(tags) if tag.isdecimal()}
     channel_ids = [
         channel_id for channel_id, sub in subscriptions.items()
         if tag_ids.intersection(tag.id for tag in sub.tags)

@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     # Log of sync activity
     SYNC_LOG_PATH: str = str(Path(__file__).resolve().parent.parent / "sync.txt")
     
+    # Google accounts that may log in, separated by commas. If empty, the first account that
+    # logs in becomes the owner and new accounts are refused.
+    ALLOWED_EMAILS: str = ""
+    
+    # Lets devices on the local network open the app (see "Open on Phone" in Settings)
+    PHONE_ACCESS: bool = False
+    
+    # Interactive API documentation at /docs
+    ENABLE_DOCS: bool = False
+    
     # JWT settings
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
@@ -36,6 +46,10 @@ class Settings(BaseSettings):
         "https://www.googleapis.com/auth/youtube.readonly",
         "https://www.googleapis.com/auth/youtube.force-ssl",  # Required for unsubscribing
     ]
+    
+    @property
+    def allowed_emails(self) -> set:
+        return {email.strip().lower() for email in self.ALLOWED_EMAILS.split(",") if email.strip()}
     
     @field_validator("SECRET_KEY")
     @classmethod
