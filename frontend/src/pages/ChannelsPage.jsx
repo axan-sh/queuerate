@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router'
 import { ArrowLeft, Search, Plus, Filter, ListChecks, Sparkles } from 'lucide-react'
 import { useStickyState } from '../hooks/useStickyState'
 import { useSync } from '../hooks/useSync'

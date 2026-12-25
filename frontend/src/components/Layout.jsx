@@ -1,4 +1,4 @@
-import { Outlet, Link, useLocation } from 'react-router-dom'
+import { Outlet, Link, useLocation } from 'react-router'
 import { Home, Settings } from 'lucide-react'
 import Logo from './Logo'
 import ProfileDropdown from './ProfileDropdown'

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router'
 import { User, LogOut, Download, Upload, Settings as SettingsIcon, ChevronDown } from 'lucide-react'
 
 export default function ProfileDropdown({ user, onLogout }) {

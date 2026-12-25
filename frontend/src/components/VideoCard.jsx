@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { ExternalLink, Clock, CheckCircle, XCircle, VolumeX } from 'lucide-react'
 import { formatDuration, formatPublishedDate } from '../utils/videoUtils'
 
