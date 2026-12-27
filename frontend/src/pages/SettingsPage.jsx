@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Download, Upload, Database, Users, Video, BarChart3, TrendingUp, Timer, Eye, Trash2, Plus, Tag as TagIcon } from 'lucide-react'
 import { api } from '../api'
+import { IS_ANDROID, saveFile } from '../platform'
 import { useToast, ToastContainer } from '../hooks/useToast'
 import PhoneAccess from '../components/PhoneAccess'
 import TagEditModal from '../components/TagEditModal'
@@ -85,18 +86,8 @@ export default function SettingsPage() {
         responseType: 'blob'
       })
       
-      // Create blob and download
-      const blob = new Blob([response.data], { type: 'application/json' })
-      const url = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `queuerate-backup-${new Date().toISOString().split('T')[0]}.json`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      window.URL.revokeObjectURL(url)
-      
-      showToast('Backup downloaded successfully', 'success')
+      const name = `queuerate-backup-${new Date().toISOString().split('T')[0]}.json`
+      if (await saveFile(name, response.data)) showToast('Backup downloaded successfully', 'success')
     } catch (error) {
       console.error('Failed to download backup:', error)
       showToast('Failed to download backup', 'error')
@@ -286,7 +277,7 @@ export default function SettingsPage() {
             <span>{restoring ? 'Restoring...' : 'Restore Backup'}</span>
             <input
               type="file"
-              accept=".json,.gz"
+              accept={IS_ANDROID ? undefined : '.json,.gz'}
               onChange={handleRestoreBackup}
               disabled={restoring}
               className="hidden"
@@ -306,6 +297,13 @@ export default function SettingsPage() {
           </p>
         )}
 
+        {IS_ANDROID && (
+          <p className="mt-4 text-sm text-gray-600">
+            To bring over your data from Queuerate on your computer, download a backup there and restore it here.
+            Changes are not synced between the two afterwards.
+          </p>
+        )}
+
         <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
           <p className="text-sm text-blue-800">
             <strong>Note:</strong> Restoring a backup will merge data - existing items will be updated and new items will be added. 
@@ -314,7 +312,7 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <PhoneAccess showToast={showToast} />
+      {!IS_ANDROID && <PhoneAccess showToast={showToast} />}
 
       {/* Manage Tags Section */}
       <div className="card">

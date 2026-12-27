@@ -1,0 +1,63 @@
+plugins {
+    id 'com.android.application'
+}
+
+// See make-signing-key.sh. Without a key, only the debug version can be installed.
+def keyFile = System.getenv('QUEUERATE_KEY_FILE')
+
+android {
+    namespace = 'io.github.axansh.queuerate'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'io.github.axansh.queuerate'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '1.0.0'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    signingConfigs {
+        if (keyFile) {
+            release {
+                storeFile = file(keyFile)
+                storeType = 'PKCS12'
+                storePassword = System.getenv('QUEUERATE_KEY_PASSWORD')
+                keyAlias = 'queuerate'
+                keyPassword = System.getenv('QUEUERATE_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            if (keyFile) signingConfig = signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// The pages are built by "npm run build:android" in the frontend folder
+tasks.named('preBuild') {
+    doFirst {
+        if (!file('src/main/assets/web/index.html').exists()) {
+            throw new GradleException('Run "npm run build:android" in the frontend folder first')
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.6.0'
+    implementation 'androidx.work:work-runtime:2.11.2'
+    implementation 'androidx.concurrent:concurrent-futures:1.2.0'
+
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.work:work-testing:2.11.2'
+}

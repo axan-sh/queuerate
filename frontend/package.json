@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:android": "vite build --mode android",
+    "test": "node --test tests/android/*.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

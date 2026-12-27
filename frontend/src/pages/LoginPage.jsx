@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { LogIn, Play } from 'lucide-react'
 import Logo from '../components/Logo'
 import { api } from '../api'
+import { IS_ANDROID, logInOnDevice } from '../platform'
 
 // Google only allows logging in on localhost or an https address
 const onNetworkAddress = window.location.protocol === 'http:' &&
@@ -17,6 +18,16 @@ export default function LoginPage() {
       return
     }
     setLoading(true)
+    if (IS_ANDROID) {
+      try {
+        await logInOnDevice()
+        window.location.replace('/')
+      } catch (error) {
+        alert(error.response?.data?.detail || 'Could not log in. Please try again.')
+        setLoading(false)
+      }
+      return
+    }
     try {
       const response = await api.get('/auth/login', { withCredentials: true })
       sessionStorage.setItem('loginStarted', 'true')
@@ -110,7 +121,7 @@ export default function LoginPage() {
         </div>
 
         <p className="text-center text-sm text-gray-500 mt-6">
-          Your data is stored locally and never shared with third parties
+          Your data is stored {IS_ANDROID ? 'on this phone' : 'locally'} and never shared with third parties
         </p>
       </div>
     </div>

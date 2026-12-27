@@ -7,6 +7,35 @@ import react from '@vitejs/plugin-react'
 // happen on this computer.
 const PASSED_ON = /^\/(api\/|auth\/(login|me|phone-code|phone-login|logout)$)/
 
+const IMAGES = "img-src 'self' data: https://*.ytimg.com https://*.ggpht.com https://*.googleusercontent.com"
+
+// The Android app has no server: src/android answers the requests of the pages on the phone
+const android = {
+  plugins: [react(), {
+    name: 'queuerate-android',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) => ({
+        html: html.replace('/src/main.jsx', '/src/android/main.jsx'),
+        tags: [{
+          tag: 'meta',
+          attrs: {
+            'http-equiv': 'Content-Security-Policy',
+            content: `default-src 'self'; ${IMAGES}; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`,
+          },
+        }],
+      }),
+    },
+  }],
+  resolve: {
+    alias: [{
+      find: /^\.\.?\/(?:\.\.\/)*(api|platform)$/,
+      replacement: fileURLToPath(new URL('./src/android/$1.js', import.meta.url)).replace('%241', '$1'),
+    }],
+  },
+  build: { outDir: '../android/app/src/main/assets/web', emptyOutDir: true },
+}
+
 const proxy = {
   '^/(api/|auth/(login|me|phone-code|phone-login|logout)(\\?|$))': {
     target: 'http://127.0.0.1:8000',
@@ -18,6 +47,8 @@ const proxy = {
 }
 
 export default defineConfig(({ mode }) => {
+  if (mode === 'android') return android
+
   // Only reads PHONE_ACCESS, none of the secrets in that file
   const { PHONE_ACCESS = '' } = loadEnv(mode, fileURLToPath(new URL('../backend', import.meta.url)), 'PHONE_ACCESS')
   const phoneAccess = ['true', '1', 'yes', 'on'].includes(PHONE_ACCESS.toLowerCase())
@@ -37,7 +68,7 @@ export default defineConfig(({ mode }) => {
         'Content-Security-Policy': [
           "default-src 'self'",
           `connect-src 'self' ${apiUrl}`.trim(),
-          "img-src 'self' data: https://*.ytimg.com https://*.ggpht.com https://*.googleusercontent.com",
+          IMAGES,
           "object-src 'none'",
           "base-uri 'none'",
           "form-action 'none'",

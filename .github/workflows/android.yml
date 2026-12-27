@@ -1,0 +1,112 @@
+name: Android app
+
+on:
+  push:
+    branches: [main, android-app]
+    paths: [android/**, frontend/**, .github/workflows/android.yml]
+    tags: [android-v*]
+  pull_request:
+    paths: [android/**, frontend/**, .github/workflows/android.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: 9.6.0
+
+      - name: Test and build the pages
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build:android
+
+      - name: Build the test version
+        working-directory: android
+        run: gradle --no-daemon assembleDebug assembleDebugAndroidTest lintDebug
+
+      - name: Allow the virtual phone to use the hardware
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Test on a virtual phone
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash android/run-device-tests.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: |
+            android/test-results
+            android/app/build/reports
+
+      - name: Read the signing key
+        id: key
+        if: github.event_name == 'push'
+        env:
+          KEY: ${{ secrets.QUEUERATE_KEY_BASE64 }}
+        run: |
+          if [ -n "$KEY" ]; then
+            (umask 077 && echo "$KEY" | base64 -d > "$RUNNER_TEMP/queuerate.p12")
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No signing key yet, so only the test version was built. See android/README.md."
+          fi
+
+      - name: Build the signed app
+        if: steps.key.outputs.available == 'true'
+        working-directory: android
+        env:
+          QUEUERATE_KEY_FILE: ${{ runner.temp }}/queuerate.p12
+          QUEUERATE_KEY_PASSWORD: ${{ secrets.QUEUERATE_KEY_PASSWORD }}
+        run: |
+          gradle --no-daemon assembleRelease
+          mkdir -p release
+          cp app/build/outputs/apk/release/app-release.apk release/queuerate.apk
+          rm "$QUEUERATE_KEY_FILE"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.key.outputs.available == 'true'
+        with:
+          name: queuerate-apk
+          path: android/release/queuerate.apk
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/android-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: queuerate-apk
+      - name: Publish the app on the releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" queuerate.apk --repo "$GITHUB_REPOSITORY" --title "Queuerate for Android ${GITHUB_REF_NAME#android-v}" --generate-notes

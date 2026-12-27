@@ -149,22 +149,24 @@ frontend/src/
 │   ├── ChannelConfig.jsx # Channel configuration panel with keywords
 │   └── VideoCard.jsx     # Individual video card with status controls
 │
-└── pages/                # Page-level components
-    ├── LoginPage.jsx     # OAuth login page
-    ├── DashboardPage.jsx # Main dashboard with Videos/Shorts tabs
-    │                       # Features:
-    │                       # - Separate tabs for Videos and Shorts
-    │                       # - Duration slider filter (custom pointer-based)
-    │                       # - 6 sorting options
-    │                       # - Priority, Status, Content Type filters
-    │                       # - Client-side filtering and pagination
-    ├── ChannelsPage.jsx   # Channel management with split view
-    │                       # - Channel list on left
-    │                       # - Configuration panel on right
-    │                       # - Keyword management (Must Watch/Good Watch)
-    └── SettingsPage.jsx   # Account settings
-                            # - User statistics (8 cards)
-                            # - Backup/Restore functionality
+├── pages/                # Page-level components
+│   ├── LoginPage.jsx     # OAuth login page
+│   ├── DashboardPage.jsx # Main dashboard with Videos/Shorts tabs
+│   │                       # Features:
+│   │                       # - Separate tabs for Videos and Shorts
+│   │                       # - Duration slider filter (custom pointer-based)
+│   │                       # - 6 sorting options
+│   │                       # - Priority, Status, Content Type filters
+│   │                       # - Client-side filtering and pagination
+│   ├── ChannelsPage.jsx   # Channel management with split view
+│   │                       # - Channel list on left
+│   │                       # - Configuration panel on right
+│   │                       # - Keyword management (Must Watch/Good Watch)
+│   └── SettingsPage.jsx   # Account settings
+│                           # - User statistics (8 cards)
+│                           # - Backup/Restore functionality
+│
+└── android/              # Android app: takes the place of api.js and the backend (see android/README.md)
 ```
 
 ---

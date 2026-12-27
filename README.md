@@ -132,6 +132,10 @@ Then, in **Settings → Open on Phone**, click **Show QR Code** and scan it with
 - The phone stays logged in for 7 days. After that, scan a new code. Logging out on the phone ends its login right away.
 - The connection is not encrypted (plain HTTP), so only use it on a network you trust. The page and the API it uses are reachable from the network; the database and the login with Google are not.
 
+## 📱 Android App
+
+There is also an Android app that works without a computer: it logs in to Google, syncs, and keeps all data on the phone. It is new, and has to be registered with Google by whoever builds it. See [android/README.md](android/README.md).
+
 ## 📊 Database Schema
 
 The application uses PostgreSQL with the following tables:
@@ -195,6 +199,13 @@ python -m pytest
 ```
 
 The tests use a temporary SQLite database and a fake YouTube client, so they need no setup.
+
+The part of the Android app that runs in JavaScript has its own tests:
+
+```bash
+cd frontend
+npm test
+```
 
 ## 🔒 Security Notes
 

@@ -36,3 +36,15 @@ Thumbs.db
 *.log
 logs/
 
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/app/src/main/assets/web/
+android/local.properties
+android/signing/
+
+android/test-results/
+android/release/
