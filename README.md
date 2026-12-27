@@ -183,7 +183,8 @@ The application uses PostgreSQL with the following tables:
 - Click "Sync Videos" to sync right away
 - Progress is shown while the sync runs in the background
 - Channels synced within the last 5 minutes are skipped
-- A sync uses one or two YouTube API units per channel (the free daily quota is 10,000)
+- New videos are found in YouTube's public RSS feeds, which don't count towards the API quota. The API is only used for your list of subscriptions, the details of new videos (50 per unit), and channels whose feed can't be read or that published more than 15 videos since the last sync
+- Members-only videos are usually not in the feeds, so they are not added
 
 ## 🧪 Tests
 

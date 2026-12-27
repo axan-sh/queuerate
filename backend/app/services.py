@@ -1,15 +1,17 @@
 """
 Sync service:
 1. Fetch the user's subscriptions and update channels in one transaction
-2. Fetch new videos per channel in parallel, starting from the channel's last sync
-3. Skip channels that were synced within the last few minutes
+2. Find new videos in the channels' public RSS feeds, which cost no API quota. The API is only
+   asked about channels whose feed fails or is too short
+3. Fetch the details of all new videos together, 50 per quota unit
+4. Skip channels that were synced within the last few minutes
 """
 import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from google.auth.exceptions import RefreshError
 
@@ -17,20 +19,25 @@ from . import crud, models
 from .config import settings
 from .db import SessionLocal
 from .utils import sync_state
+from .utils.feeds import FeedError, get_channel_feed, reaches_back_to
 from .utils.quota_tracker import get_quota_tracker
 from .utils.scoring import SHORT_MAX_SECONDS
 from .utils.youtube import (
     batch_get_channel_uploads_playlist_ids,
+    batches,
     create_youtube_client,
     get_channel_categories,
-    get_channel_videos,
-    get_video_dimensions,
     get_user_subscriptions,
+    get_video_details,
+    get_video_dimensions,
+    list_uploads,
 )
 
 logger = logging.getLogger(__name__)
 
 MAX_WORKERS = 3
+FEED_WORKERS = 8
+MAX_FEED_FAILURES = 20  # Then the feeds are considered down, and the rest of the sync uses the API
 MIN_SYNC_INTERVAL = timedelta(minutes=5)
 SYNC_WINDOW = timedelta(days=7)  # How far back a sync looks at most
 SYNC_OVERLAP = timedelta(days=1)  # Re-check this much before the last sync, for late-appearing videos
@@ -38,6 +45,12 @@ RECALCULATE_WINDOW = timedelta(days=30)
 DIMENSION_BATCH = 2500  # Stored videos whose shape is looked up per sync (1 quota unit per 50)
 
 shutting_down = threading.Event()
+
+
+class Uploads(NamedTuple):
+    """What a channel published recently"""
+    video_ids: List[str]
+    newest: Optional[datetime]  # When its newest video was published (None = no videos)
 
 
 class SyncError(Exception):
@@ -164,50 +177,155 @@ def _update_subscriptions(db, user_id: int, yt_subscriptions: List[Dict], youtub
 
 
 def _sync_videos(db, user_id: int, channels: List[models.Channel], youtube, client_args: tuple):
-    """Fetch new videos for all channels that are due, in parallel."""
-    now = datetime.utcnow()
-    due = [ch for ch in channels if not ch.last_synced or now - ch.last_synced >= MIN_SYNC_INTERVAL]
-
-    missing_playlist = [ch for ch in due if not ch.uploads_playlist_id]
-    if missing_playlist:
-        playlist_ids = batch_get_channel_uploads_playlist_ids(youtube, [ch.yt_channel_id for ch in missing_playlist])
-        for channel in missing_playlist:
-            channel.uploads_playlist_id = playlist_ids.get(channel.yt_channel_id)
-
-    channel_ids = [ch.id for ch in due if ch.uploads_playlist_id]
+    """Find and store the new videos of all channels that are due."""
+    started = datetime.utcnow()
+    due = [ch for ch in channels if not ch.last_synced or started - ch.last_synced >= MIN_SYNC_INTERVAL]
     db.commit()  # Release the connection while the workers run
 
-    logger.info(f"[PROGRESS: 15%] Syncing {len(channel_ids)} channels ({MAX_WORKERS} workers)")
+    logger.info(f"[PROGRESS: 15%] Syncing {len(due)} channels")
     sync_state.set_progress(user_id, 15)
 
-    # One client per worker thread, so connections are reused across channels
-    worker = threading.local()
+    uploads = _read_feeds(user_id, due)
+    from_feeds = len(uploads)
+    uploads.update(_list_uploads_with_api(
+        db, user_id, [ch for ch in due if ch.id not in uploads], youtube, client_args
+    ))
+    logger.info(f"Channels read from feeds: {from_feeds}, from the API: {len(uploads) - from_feeds}")
+    sync_state.set_progress(user_id, 80)
 
-    def sync_one(channel_id: int):
-        if not hasattr(worker, 'youtube'):
-            worker.youtube = create_youtube_client(*client_args)
-        return sync_channel_videos(worker.youtube, channel_id, user_id)
-
-    failed = 0
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {executor.submit(sync_one, channel_id): channel_id for channel_id in channel_ids}
-        for done, future in enumerate(as_completed(futures), 1):
-            try:
-                future.result()
-            except Exception as e:
-                failed += 1
-                logger.error(f"Error syncing channel {futures[future]}: {e}", exc_info=True)
-            sync_state.set_progress(user_id, 15 + done * 80 // len(futures))
-            if shutting_down.is_set():
-                executor.shutdown(wait=False, cancel_futures=True)
-                raise SyncError("The sync was interrupted because the server stopped.")
+    added, synced = _store_new_videos(db, user_id, [ch for ch in due if ch.id in uploads], uploads, youtube, started)
 
     # Videos another user's sync already stored
     crud.add_missing_watch_list_items(db, user_id, since=datetime.utcnow() - SYNC_WINDOW)
 
-    logger.info(f"Channels synced: {len(channel_ids) - failed}, failed: {failed}")
-    if failed and failed == len(channel_ids):
+    logger.info(f"Channels synced: {synced}, failed: {len(due) - synced}, videos added: {added}")
+    if due and not synced:
         raise SyncError("No channel could be synced. The daily YouTube quota may be used up.")
+
+
+def _sync_since(channel: models.Channel) -> datetime:
+    """The date from which a sync must know every video of a channel"""
+    since = datetime.now(timezone.utc) - SYNC_WINDOW
+    if channel.last_synced:
+        since = max(since, channel.last_synced.replace(tzinfo=timezone.utc) - SYNC_OVERLAP)
+    return since
+
+
+def _run_parallel(function, channels: List[models.Channel], workers: int, on_done: Callable[[int], None]) -> Dict:
+    """Map channel ID -> function(channel). Channels for which it returns None are left out."""
+    results = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = {executor.submit(function, channel): channel.id for channel in channels}
+        for done, future in enumerate(as_completed(futures), 1):
+            result = future.result()
+            if result is not None:
+                results[futures[future]] = result
+            on_done(done)
+            if shutting_down.is_set():
+                executor.shutdown(wait=False, cancel_futures=True)
+                raise SyncError("The sync was interrupted because the server stopped.")
+    return results
+
+
+def _read_feeds(user_id: int, channels: List[models.Channel]) -> Dict[int, Uploads]:
+    """Read the channels' RSS feeds. Channels whose feed fails or is too short are left out."""
+    window_start = datetime.now(timezone.utc) - SYNC_WINDOW
+    failures = []
+
+    def read(channel) -> Optional[Uploads]:
+        if len(failures) >= MAX_FEED_FAILURES:
+            return None
+        try:
+            feed = get_channel_feed(channel.yt_channel_id)
+        except FeedError as e:
+            failures.append(channel.id)
+            logger.warning(f"Could not read the feed of {channel.title}: {e}")
+            return None
+        if not reaches_back_to(feed, _sync_since(channel)):
+            return None
+        # Known videos are skipped for free, so look at the whole window: some videos,
+        # such as streams, appear later than their publish date
+        return Uploads(
+            [video_id for video_id, published in feed if published >= window_start],
+            max((published for _, published in feed), default=None)
+        )
+
+    result = _run_parallel(
+        read, channels, FEED_WORKERS, lambda done: sync_state.set_progress(user_id, 15 + done * 45 // len(channels))
+    )
+    if len(failures) >= MAX_FEED_FAILURES:
+        logger.warning("Too many feeds failed; using the API for the remaining channels")
+    return result
+
+
+def _list_uploads_with_api(
+    db, user_id: int, channels: List[models.Channel], youtube, client_args: tuple
+) -> Dict[int, Uploads]:
+    """List recent uploads with the API (1 quota unit per channel). Failed channels are left out."""
+    missing_playlist = [ch for ch in channels if not ch.uploads_playlist_id]
+    if missing_playlist:
+        playlist_ids = batch_get_channel_uploads_playlist_ids(youtube, [ch.yt_channel_id for ch in missing_playlist])
+        for channel in missing_playlist:
+            channel.uploads_playlist_id = playlist_ids.get(channel.yt_channel_id)
+        db.commit()
+
+    # One client per worker thread, so connections are reused across channels
+    worker = threading.local()
+
+    def list_one(channel) -> Optional[Uploads]:
+        try:
+            if not hasattr(worker, 'youtube'):
+                worker.youtube = create_youtube_client(*client_args)
+            return Uploads(*list_uploads(worker.youtube, channel.uploads_playlist_id, _sync_since(channel)))
+        except Exception as e:
+            logger.error(f"Error listing the videos of {channel.title}: {e}", exc_info=True)
+            return None
+
+    channels = [ch for ch in channels if ch.uploads_playlist_id]
+    return _run_parallel(
+        list_one, channels, MAX_WORKERS,
+        lambda done: sync_state.set_progress(user_id, 60 + done * 20 // len(channels))
+    )
+
+
+def _store_new_videos(
+    db, user_id: int, channels: List[models.Channel], uploads: Dict[int, Uploads], youtube, started: datetime
+) -> Tuple[int, int]:
+    """Store the videos that are not known yet and add them to the user's watch list.
+
+    Returns the number of videos added and of channels synced. A channel only counts as synced
+    if the details of all its new videos were fetched; otherwise the next sync tries again.
+    """
+    window_start = datetime.now(timezone.utc) - SYNC_WINDOW
+    channel_of = {video_id: channel.id for channel in channels for video_id in uploads[channel.id].video_ids}
+    known = crud.get_existing_yt_video_ids(db, list(channel_of))
+    db.commit()  # Do not hold a transaction open during the API calls
+
+    failed_channels = set()
+    details = []
+    for batch in batches([video_id for video_id in channel_of if video_id not in known]):
+        try:
+            details.extend(get_video_details(youtube, batch, window_start))
+        except Exception as e:
+            logger.error(f"Error fetching the details of {len(batch)} videos: {e}", exc_info=True)
+            failed_channels.update(channel_of[video_id] for video_id in batch)
+
+    # Another user's sync may have stored some of them in the meantime
+    known = crud.get_existing_yt_video_ids(db, [data['yt_video_id'] for data in details])
+    new_videos = [
+        models.Video(channel_id=channel_of[data['yt_video_id']], **data)
+        for data in details if data['yt_video_id'] not in known
+    ]
+    db.add_all(new_videos)
+    db.flush()
+    db.add_all(models.WatchListItem(user_id=user_id, video_id=video.id, status=0) for video in new_videos)
+
+    synced = [channel for channel in channels if channel.id not in failed_channels]
+    for channel in synced:
+        channel.last_synced = channel.uploads_checked_at = started
+        channel.last_published_at = uploads[channel.id].newest
+    db.commit()
+    return len(new_videos), len(synced)
 
 
 def _update_missing_dimensions(db, youtube):
@@ -228,43 +346,6 @@ def _update_missing_dimensions(db, youtube):
         video.dimension = dimensions.get(video.yt_video_id)  # None = checked, but unknown
     db.commit()
     logger.info(f"Looked up the dimensions of {len(videos)} stored videos")
-
-
-def sync_channel_videos(youtube, channel_id: int, user_id: int) -> int:
-    """Store a channel's new videos and add them to the user's watch list. Returns the number added."""
-    db = SessionLocal()
-    try:
-        channel = db.get(models.Channel, channel_id)
-        started = datetime.utcnow()
-
-        since = datetime.now(timezone.utc) - SYNC_WINDOW
-        if channel.last_synced:
-            since = max(since, channel.last_synced.replace(tzinfo=timezone.utc) - SYNC_OVERLAP)
-        playlist_id, title = channel.uploads_playlist_id, channel.title
-        db.commit()  # Do not hold a transaction open during the API calls
-
-        videos, newest = get_channel_videos(youtube, playlist_id, since)
-        fetched = {v['yt_video_id']: v for v in videos}
-        known = crud.get_existing_yt_video_ids(db, list(fetched))
-        new_videos = [
-            models.Video(channel_id=channel_id, **data)
-            for yt_id, data in fetched.items() if yt_id not in known
-        ]
-        db.add_all(new_videos)
-        db.flush()
-        db.add_all(models.WatchListItem(user_id=user_id, video_id=video.id, status=0) for video in new_videos)
-        channel.last_synced = channel.uploads_checked_at = started
-        channel.last_published_at = newest
-        db.commit()
-
-        if new_videos:
-            logger.info(f"Channel {title}: added {len(new_videos)} videos")
-        return len(new_videos)
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
 
 
 def recalculate_subscription_videos(db, subscription: models.Subscription, user_id: int):

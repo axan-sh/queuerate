@@ -130,6 +130,7 @@ backend/app/
 └── utils/                 # Utility functions
     ├── auth.py           # JWT token creation/validation
     ├── youtube.py        # YouTube API client & data fetching
+    ├── feeds.py          # YouTube's public RSS feeds
     └── scoring.py        # Video characteristics (Shorts detection, zero duration)
 ```
 
@@ -205,21 +206,17 @@ frontend/src/
    ├─> Refreshes token if expired
    └─> Creates YouTube API client
    
-3. For each subscribed channel:
-   ├─> Fetch channel videos from YouTube API
-   │   ├─> Get uploads playlist ID
-   │   ├─> Paginate through playlist items
-   │   └─> Fetch video details (snippet, contentDetails)
-   │
-   ├─> Filter videos:
-   │   ├─> Skip zero-duration videos (scheduled/deleted)
-   │   ├─> Check if video already exists
-   │   └─> Apply keyword filtering (if enabled)
-   │
-   ├─> Create/update Video records
-   └─> Create/update WatchListItem records
+3. Find new videos of each subscribed channel:
+   ├─> Read the channel's public RSS feed (no API quota)
+   └─> Only if the feed fails, is empty or is too short: list its uploads with the YouTube API
    
-4. Update channel.last_synced timestamp
+4. Store them:
+   ├─> Skip videos that already exist
+   ├─> Fetch the details of all new videos, 50 per request
+   ├─> Skip zero-duration videos (scheduled/deleted)
+   └─> Create Video and WatchListItem records
+   
+   Then update channel.last_synced timestamps
 5. Return sync summary to frontend
 ```
 
@@ -531,36 +528,23 @@ GOOGLE_SCOPES = [
 
 ### Sync Service Architecture
 
-```python
-sync_user_subscriptions(user_id)
-├─> Get user's GoogleToken
-├─> Refresh token if expired
-├─> Create YouTube API client
-│
-├─> Fetch subscriptions from YouTube API
-│   └─> Batch fetch channel details
-│
-├─> Process channels in parallel (ThreadPoolExecutor, max 5 workers)
-│   ├─> For each channel:
-│   │   ├─> Check if recently synced (skip if < 5 minutes)
-│   │   ├─> Fetch videos newer than last_synced
-   │   │   ├─> Filter zero-duration videos
-   │   │   ├─> Early exit if 10 consecutive existing videos
-   │   │   ├─> Apply keyword filtering
-   │   │   └─> Create/update database records
-│   │
-│   └─> Batch commit every 50 videos
-│
-└─> Update channel.last_synced timestamps
+```
+sync_user_data(user_id)
+├─> Fetch subscriptions from the YouTube API (1 unit per 50)
+├─> Skip channels synced less than 5 minutes ago
+├─> Read RSS feeds in parallel (8 workers, no quota)
+├─> List uploads with the API for the remaining channels (3 workers, 1 unit per page)
+├─> Drop videos that are already stored
+├─> Fetch details of the new videos (1 unit per 50)
+└─> Store videos, watch list items and channel.last_synced
 ```
 
 ### Performance Optimizations
 
-1. **Incremental Sync**: Only fetch videos newer than `last_synced`
-2. **Parallel Processing**: Process up to 5 channels simultaneously
-3. **Early Exit**: Stop fetching when encountering existing videos
-4. **Batch Commits**: Commit every 50 videos instead of per-channel
-5. **Smart Skip**: Skip channels synced within last 5 minutes
+1. **RSS first**: A feed lists a channel's newest 15 videos without using quota
+2. **Fallback**: After 20 failed feeds, the rest of the sync uses the API
+3. **Batched details**: New videos of all channels share requests
+4. **Smart Skip**: Skip channels synced within last 5 minutes
 
 ---
 
@@ -756,31 +740,15 @@ Response: {"status": "ok", "database": "connected"}
 
 ### Incremental Sync Algorithm
 
-```python
-def sync_channel_videos(channel_id, last_synced):
-    # Calculate cutoff date
-    cutoff_date = last_synced or (now - timedelta(days=15))
-    
-    # Fetch videos from YouTube API
-    videos = get_channel_videos(youtube, channel_id, days=None)
-    
-    # Filter videos newer than cutoff
-    new_videos = [v for v in videos if v.published_at >= cutoff_date]
-    
-    # Process only new videos
-    for video in new_videos:
-        if video_exists(video.yt_video_id):
-            continue  # Skip existing
-        create_video(video)
-    
-    # Update last_synced
-    channel.last_synced = now
-```
+- A sync must know every video since `last_synced` minus one day, and at most the last 7 days
+- A feed is used if it reaches back that far; otherwise the uploads playlist is read with the API
+- From a feed, all unknown videos of the last 7 days are added, because some appear late
+- A channel only counts as synced if the details of all its new videos were fetched. Otherwise the next sync starts from the same point
 
 ### Sync Triggers
 
 1. **Manual Sync**: User clicks "Sync Now" button
-2. **Scheduled Sync**: Background scheduler (currently disabled)
+2. **Scheduled Sync**: Every 4 hours while the server runs (`AUTO_SYNC_INTERVAL_HOURS`)
 3. **On-Demand**: Triggered after subscription changes
 
 ---

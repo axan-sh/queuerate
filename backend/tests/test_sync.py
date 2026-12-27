@@ -6,7 +6,7 @@ from googleapiclient.errors import HttpError
 
 from app import models, services
 from app.scheduler import AutoSync
-from app.utils import sync_state, youtube as yt
+from app.utils import feeds, sync_state, youtube as yt
 from app.utils.quota_tracker import QuotaTracker
 from app.utils.scoring import is_youtube_short
 
@@ -33,6 +33,15 @@ class FakeYouTube:
         self.durations = {}
         self.keywords = {}  # channel ID -> keywords
         self.players = {}  # video ID -> (width, height)
+        self.feeds_read = []
+        self.broken_feeds = set()
+
+    def feed(self, channel_id):
+        self.feeds_read.append(channel_id)
+        if channel_id in self.broken_feeds:
+            raise feeds.FeedError("HTTP 500")
+        now = datetime.now(timezone.utc)
+        return [(v, now - age) for v, age in self.channel_videos[channel_id][:feeds.FEED_SIZE]]
 
     def _resource(self, name, respond):
         def list_(**kwargs):
@@ -104,6 +113,7 @@ def fake(monkeypatch):
         "two": [("other", timedelta(days=2))],
     })
     monkeypatch.setattr(services, "create_youtube_client", lambda *args: fake)
+    monkeypatch.setattr(services, "get_channel_feed", fake.feed)
     monkeypatch.setattr(yt.time, "sleep", lambda seconds: None)
     return fake
 
@@ -151,17 +161,90 @@ def test_full_sync(db, client, fake):
     }
 
 
+def test_known_videos_cost_no_quota(db, client, fake):
+    run_sync(client)
+    assert sorted(fake.calls) == ["channels", "subscriptions", "videos"]  # Categories of new channels, details
+
+    fake.calls.clear()
+    allow_resync(db)
+    fake.channel_videos["one"].pop(0)  # Scheduled videos are looked up until they are published
+    run_sync(client)
+    assert fake.calls == ["subscriptions"]
+    assert sorted(fake.feeds_read) == ["one", "one", "two", "two"]
+
+
+def test_api_is_used_when_a_feed_fails(client, fake):
+    fake.broken_feeds = {"one"}
+    assert run_sync(client)["status"] == "completed"
+    assert fake.calls.count("playlistItems") == 1
+    assert {v["video"]["yt_video_id"] for v in client.get("/api/videos").json()} == {"new", "other"}
+
+
+def test_api_is_used_when_a_feed_is_too_short(client, fake):
+    fake.channel_videos["busy"] = [(f"b{i}", timedelta(hours=i)) for i in range(40)]
+    run_sync(client)
+    assert fake.calls.count("playlistItems") == 1
+    assert len(client.get("/api/videos").json()) == 42
+
+    now = datetime.now(timezone.utc)
+    assert feeds.reaches_back_to(fake.feed("busy"), now - timedelta(hours=10))
+    assert not feeds.reaches_back_to(fake.feed("busy"), now - timedelta(hours=28))
+    assert not feeds.reaches_back_to([], now)
+
+
+def test_feeds_are_given_up_when_they_are_down(monkeypatch, client, fake):
+    monkeypatch.setattr(services, "MAX_FEED_FAILURES", 1)
+    monkeypatch.setattr(services, "FEED_WORKERS", 1)
+    fake.broken_feeds = {"one", "two"}
+    assert run_sync(client)["status"] == "completed"
+    assert len(fake.feeds_read) == 1
+    assert len(client.get("/api/videos").json()) == 2
+
+
+def test_late_videos_are_found(db, client, fake):
+    run_sync(client)
+    allow_resync(db)
+    fake.channel_videos["two"].append(("late", timedelta(days=5)))
+    run_sync(client)
+    assert "late" in {v["video"]["yt_video_id"] for v in client.get("/api/videos").json()}
+
+
+FEED = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+ <published>2010-01-01T00:00:00+00:00</published>
+ <entry><yt:videoId>abc</yt:videoId><title>T</title><published>2026-12-26T13:36:56+00:00</published></entry>
+</feed>"""
+
+
+@pytest.mark.parametrize("status, content, expected", [
+    (200, FEED, [("abc", datetime(2026, 12, 26, 13, 36, 56, tzinfo=timezone.utc))]),
+    (404, b"", None),
+    (200, b"<html></html>", None),
+    (200, b"not xml", None),
+    (200, FEED.replace(b"<yt:videoId>abc</yt:videoId>", b""), None),
+])
+def test_get_channel_feed(monkeypatch, status, content, expected):
+    response = feeds.requests.Response()
+    response.status_code, response._content = status, content
+    monkeypatch.setattr(feeds.requests, "get", lambda *args, **kwargs: response)
+    if expected is None:
+        with pytest.raises(feeds.FeedError):
+            feeds.get_channel_feed("c")
+    else:
+        assert feeds.get_channel_feed("c") == expected
+
+
 def test_paging_stops_at_the_first_old_page(fake):
     fake.page_size = 2
     since = datetime.now(timezone.utc) - timedelta(days=7)
 
     fake.channel_videos = {"quiet": [(f"q{i}", timedelta(days=30 + i)) for i in range(20)]}
-    assert yt.get_channel_videos(fake, "quiet", since)[0] == []
+    assert yt.list_uploads(fake, "quiet", since)[0] == []
     assert fake.calls == ["playlistItems"]
 
     fake.calls.clear()
     fake.channel_videos = {"busy": [(f"b{i}", timedelta(days=i, hours=1)) for i in range(20)]}
-    assert [v["yt_video_id"] for v in yt.get_channel_videos(fake, "busy", since)[0]] == [f"b{i}" for i in range(7)]
+    assert yt.list_uploads(fake, "busy", since)[0] == [f"b{i}" for i in range(7)]
     assert fake.calls.count("playlistItems") == 4
 
 
@@ -174,11 +257,11 @@ def test_failed_subscription_fetch_keeps_channels_active(db, client, fake):
 
 
 def test_failed_channel_is_retried_from_the_same_point(db, client, fake):
-    fake.errors["playlistItems"] = http_error(403)
+    fake.errors["videos"] = http_error(403)
     assert run_sync(client)["status"] == "failed"
     assert db.query(models.Channel).filter(models.Channel.last_synced.isnot(None)).count() == 0
 
-    del fake.errors["playlistItems"]
+    del fake.errors["videos"]
     assert run_sync(client)["status"] == "completed"
     assert len(client.get("/api/videos").json()) == 2
 

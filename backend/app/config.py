@@ -12,8 +12,8 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:5173"
     BACKEND_URL: str = "http://localhost:8000"
     
-    # Hours between automatic syncs (0 = only sync manually). A sync costs 1-2 YouTube quota
-    # units per channel, out of 10,000 per day.
+    # Hours between automatic syncs (0 = only sync manually). New videos are found in
+    # public feeds, so a sync costs few of the 10,000 YouTube quota units per day.
     AUTO_SYNC_INTERVAL_HOURS: float = 4
     
     # Daily backups: folder and number of files to keep per user (0 = no automatic backups)

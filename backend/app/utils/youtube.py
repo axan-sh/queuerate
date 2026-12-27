@@ -83,7 +83,7 @@ def execute_with_retry(request, max_retries: int = 3, base_delay: float = 1):
             time.sleep(delay)
 
 
-def _batches(items: List[str]):
+def batches(items: List[str]):
     for i in range(0, len(items), BATCH_SIZE):
         yield items[i:i + BATCH_SIZE]
 
@@ -133,7 +133,7 @@ def get_channel_categories(youtube, channel_ids: List[str]) -> Dict[str, str]:
     quota_tracker = get_quota_tracker()
     categories = {}
 
-    for batch in _batches(channel_ids):
+    for batch in batches(channel_ids):
         try:
             response = execute_with_retry(youtube.channels().list(
                 part="brandingSettings",
@@ -192,7 +192,7 @@ def batch_get_channel_uploads_playlist_ids(youtube, channel_ids: List[str]) -> D
     quota_tracker = get_quota_tracker()
     result = {}
 
-    for batch in _batches(channel_ids):
+    for batch in batches(channel_ids):
         try:
             response = execute_with_retry(youtube.channels().list(
                 part="contentDetails",
@@ -207,10 +207,10 @@ def batch_get_channel_uploads_playlist_ids(youtube, channel_ids: List[str]) -> D
     return result
 
 
-def get_channel_videos(
+def list_uploads(
     youtube, uploads_playlist_id: str, since: datetime
-) -> Tuple[List[Dict], Optional[datetime]]:
-    """Fetch the videos a channel published since a (timezone-aware) date.
+) -> Tuple[List[str], Optional[datetime]]:
+    """Return the IDs of the videos a channel published since a (timezone-aware) date.
 
     Also returns when its newest video was published, however old that is (None = no videos).
 
@@ -219,7 +219,7 @@ def get_channel_videos(
     so that the caller does not record the channel as synced.
     """
     quota_tracker = get_quota_tracker()
-    videos = []
+    video_ids = []
     newest = None
     page_token = None
 
@@ -234,11 +234,10 @@ def get_channel_videos(
         except HttpError as e:
             if int(e.resp.status) == 404:
                 logger.info(f"Playlist {uploads_playlist_id} not found (channel has no uploads)")
-                return videos, newest
+                return video_ids, newest
             raise
         quota_tracker.add_quota('playlist_items_list', 1)
 
-        video_ids = []
         last_published = None
         for item in page.get('items', []):
             details = item.get('contentDetails', {})
@@ -251,18 +250,15 @@ def get_channel_videos(
             if details.get('videoId') and (published is None or published >= since):
                 video_ids.append(details['videoId'])
 
-        if video_ids:
-            videos.extend(_get_video_details(youtube, video_ids, since))
-
         page_token = page.get('nextPageToken')
         if not page_token or (last_published and last_published < since):
             break
 
-    return videos, newest
+    return video_ids, newest
 
 
-def _get_video_details(youtube, video_ids: List[str], since: datetime) -> List[Dict]:
-    """Fetch details for up to 50 videos, skipping scheduled/deleted ones."""
+def get_video_details(youtube, video_ids: List[str], since: datetime) -> List[Dict]:
+    """Fetch details for up to 50 videos, skipping old and scheduled/deleted ones (1 quota unit)."""
     response = execute_with_retry(youtube.videos().list(
         part="snippet,contentDetails,player",
         id=','.join(video_ids),
@@ -305,7 +301,7 @@ def _get_dimension(item: Dict) -> Optional[str]:
 def get_video_dimensions(youtube, video_ids: List[str]) -> Dict[str, Optional[str]]:
     """Map video ID -> "WIDTHxHEIGHT" (1 quota unit per 50 videos). Deleted videos are left out."""
     dimensions = {}
-    for batch in _batches(video_ids):
+    for batch in batches(video_ids):
         response = execute_with_retry(youtube.videos().list(
             part="player",
             id=','.join(batch),
